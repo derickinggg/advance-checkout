@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PayPal Advanced Card - Bring Your Own Credentials</title>
+    <style>
+      body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;background:#0b1020;color:#e8edff}
+      .wrap{max-width:820px;margin:30px auto;padding:20px}
+      .panel{background:#111735;border-radius:16px;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+      input,select{width:100%;padding:10px;border-radius:10px;border:1px solid #2a3357;background:#0e1430;color:#dfe6ff}
+      label{font-size:12px;opacity:.9}
+      .row{display:flex;gap:12px}
+      .row>div{flex:1}
+      button{background:#2563eb;border:0;color:#fff;padding:12px 16px;border-radius:10px;cursor:pointer;font-weight:600}
+      .muted{opacity:.7;font-size:12px}
+      #result{white-space:pre-wrap;font-family:ui-monospace, SFMono-Regular, Menlo, monospace;background:#0a0f24;padding:12px;border-radius:10px;margin-top:16px}
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h2>PayPal Advanced Card Fields</h2>
+      <p class="muted">Paste your PayPal app credentials below. Nothing is stored server-side; they are sent only with your request to PayPal via the backend endpoints.</p>
+
+      <div class="panel">
+        <div class="row">
+          <div>
+            <label>Environment</label>
+            <select id="env">
+              <option value="sandbox">Sandbox</option>
+              <option value="live">Live</option>
+            </select>
+          </div>
+          <div>
+            <label>Amount (USD)</label>
+            <input id="amount" value="1.00" />
+          </div>
+        </div>
+        <div style="margin-top:12px">
+          <label>PayPal Client ID</label>
+          <input id="clientId" placeholder="A..." />
+        </div>
+        <div style="margin-top:12px">
+          <label>PayPal Client Secret</label>
+          <input id="clientSecret" placeholder="E..." />
+        </div>
+        <div style="margin-top:12px" class="row">
+          <button id="validate">Validate API</button>
+          <button id="getBalance">Get Current Balance</button>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:16px">
+        <div id="card-name-field"></div>
+        <div id="card-number-field" style="margin-top:12px"></div>
+        <div class="row" style="margin-top:12px">
+          <div id="card-expiry-field"></div>
+          <div id="card-cvv-field"></div>
+        </div>
+        <button id="pay" style="margin-top:12px">Pay</button>
+        <div id="result"></div>
+      </div>
+    </div>
+
+    <script>
+      let sdkLoaded = false;
+      let cardFieldsInstance = null;
+      let clientToken = null;
+
+      async function post(url, body){
+        const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
+        const data = await res.json();
+        if(!res.ok) throw new Error(data?.error || JSON.stringify(data));
+        return data;
+      }
+
+      function show(obj){
+        document.getElementById('result').textContent = typeof obj === 'string' ? obj : JSON.stringify(obj,null,2);
+      }
+
+      async function loadSDK(clientId, currency='USD', env='sandbox', clientToken){
+        // remove existing script if any
+        const existing = document.getElementById('pp-sdk');
+        if(existing) existing.remove();
+        await new Promise((resolve)=>{
+          const s = document.createElement('script');
+          s.id = 'pp-sdk';
+          s.src = `https://www.paypal.com/sdk/js?components=card-fields&client-id=${encodeURIComponent(clientId)}&currency=${currency}&intent=capture&commit=true`;
+          if (clientToken) s.setAttribute('data-client-token', clientToken);
+          s.onload = ()=>{ sdkLoaded = true; resolve(); };
+          s.onerror = ()=>{ show('Failed to load PayPal SDK'); resolve(); };
+          document.head.appendChild(s);
+        });
+      }
+
+      async function renderCardFields(){
+        if(!window.paypal || !paypal.CardFields){ show('SDK not loaded'); return; }
+        cardFieldsInstance = paypal.CardFields({
+          createOrder: async () => {
+            const amount = document.getElementById('amount').value || '1.00';
+            const clientId = document.getElementById('clientId').value.trim();
+            const clientSecret = document.getElementById('clientSecret').value.trim();
+            const env = document.getElementById('env').value;
+            const order = await post('/api/orders', { amount, clientId, clientSecret, env });
+            return order.id;
+          },
+          onApprove: async (data) => {
+            const clientId = document.getElementById('clientId').value.trim();
+            const clientSecret = document.getElementById('clientSecret').value.trim();
+            const env = document.getElementById('env').value;
+            const capture = await post(`/api/orders/${data.orderID}/capture`, { clientId, clientSecret, env });
+            show(capture);
+          },
+          onError: (err)=> show(err?.message || String(err)),
+        });
+        cardFieldsInstance.NameField().render('#card-name-field');
+        cardFieldsInstance.NumberField().render('#card-number-field');
+        cardFieldsInstance.ExpiryField().render('#card-expiry-field');
+        cardFieldsInstance.CVVField().render('#card-cvv-field');
+      }
+
+      document.getElementById('validate').addEventListener('click', async ()=>{
+        try{
+          const clientId = document.getElementById('clientId').value.trim();
+          const clientSecret = document.getElementById('clientSecret').value.trim();
+          const env = document.getElementById('env').value;
+          if(!clientId || !clientSecret){ show('Enter Client ID and Secret'); return; }
+          const token = await post('/api/client-token', { clientId, clientSecret, env });
+          clientToken = token.client_token;
+          await loadSDK(clientId, 'USD', env, clientToken);
+          show('Validated. SDK loaded with client token.');
+          await renderCardFields();
+        }catch(e){ show(e.message); }
+      });
+
+      document.getElementById('pay').addEventListener('click', async ()=>{
+        try{
+          if(!cardFieldsInstance){ show('Validate first to render fields.'); return; }
+          await cardFieldsInstance.submit({});
+        }catch(e){ show(e?.message || String(e)); }
+      });
+    </script>
+  </body>
+  </html>
+
+
